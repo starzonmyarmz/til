@@ -4,7 +4,6 @@ import {
   Toolbar,
   ToggleGroup,
   Panel,
-  PanelGrid,
   Output,
   OutputRow,
   Badge,
@@ -142,6 +141,8 @@ export default function ExtendsVsIntersectionDemo() {
             { value: "intersection", label: "type &" },
           ]}
         />
+      </Toolbar>
+      <Toolbar>
         <ToggleGroup
           variant="pill"
           value={scenario}
@@ -153,14 +154,11 @@ export default function ExtendsVsIntersectionDemo() {
           ]}
         />
       </Toolbar>
-      <PanelGrid columns={2}>
-        <Panel title="base">
-          <pre style={{ margin: 0 }}>{o.base}</pre>
-        </Panel>
-        <Panel title="extension">
-          <pre style={{ margin: 0 }}>{o.code}</pre>
-        </Panel>
-      </PanelGrid>
+      <Panel>
+        <pre
+          style={{ margin: 0, overflowX: "auto" }}
+        >{`${o.base}\n\n${o.code}`}</pre>
+      </Panel>
       <Output>
         <OutputRow label="declaration:">
           <Badge tone={o.declaration.tone}>

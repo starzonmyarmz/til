@@ -47,7 +47,7 @@ export default function IndexSignatureDemo() {
         />
       </Toolbar>
       <Panel>
-        <pre style={{ margin: 0 }}>{CODE[style]}</pre>
+        <pre style={{ margin: 0, overflowX: "auto" }}>{CODE[style]}</pre>
       </Panel>
       <Output>
         <OutputRow label="last line:">
