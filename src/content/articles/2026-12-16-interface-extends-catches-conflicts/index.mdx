@@ -1,0 +1,203 @@
+---
+title: "Interface extends catches conflicts that an intersection hides"
+date: 2026-12-16
+description: "Interfaces and type aliases look interchangeable for React props, until two shapes disagree about a property. One reports the conflict where it was written; the other quietly turns it into never."
+tags: ["typescript", "react"]
+---
+
+import ExtendsVsIntersectionDemo from './ExtendsVsIntersectionDemo.tsx';
+import IndexSignatureDemo from './IndexSignatureDemo.tsx';
+
+A batch of React components was converted from JavaScript to TypeScript, and every props shape came out as an `interface`. A reviewer asked a fair question: why `interface` and not `type`?
+
+For a flat props object, the honest answer is “it barely matters.” Both of these describe exactly the same thing:
+
+```ts
+interface ButtonProps {
+  label: string
+  onClick: () => void
+}
+
+type ButtonProps = {
+  label: string
+  onClick: () => void
+}
+```
+
+*What to notice:* nothing. Any component that accepts one accepts the other. Hover tooltips, autocomplete and excess-property checks all behave the same.
+
+The differences only show up at the edges: when one shape builds on another, when a shape needs to be open to additions, and when a value gets passed somewhere that expects a loose bag of keys. The first of those edges is the one worth knowing about, because it changes *where* a mistake gets reported.
+
+## Two ways to build on a shape
+
+Props types often share a base. A section component takes some common props, and a specialized section adds a few more. There are two ways to write that.
+
+With an interface, the new shape **extends** the old one:
+
+```ts
+interface SectionProps {
+  title: string
+  collapsed: boolean
+}
+
+interface FeedSectionProps extends SectionProps {
+  feedCount: number
+}
+```
+
+With a type alias, the new shape is an **intersection** (`&`) of the old one and an object literal:
+
+```ts
+type SectionProps = {
+  title: string
+  collapsed: boolean
+}
+
+type FeedSectionProps = SectionProps & {
+  feedCount: number
+}
+```
+
+*What to notice:* when the two sides add different properties, the results are identical. `FeedSectionProps` has `title`, `collapsed` and `feedCount` either way.
+
+They diverge when both sides mention the **same** property with different types.
+
+## What happens when the two sides disagree
+
+`extends` is a declaration that the new interface is a subtype of the old one. TypeScript checks that claim right away. If a property is redeclared with a type that isn’t assignable to the original, the `extends` clause itself is an error:
+
+```ts
+interface BaseProps {
+  id: string
+}
+
+interface NumericProps extends BaseProps {
+  id: number
+}
+// TS2430: Interface 'NumericProps' incorrectly extends interface 'BaseProps'.
+//   Types of property 'id' are incompatible.
+//     Type 'number' is not assignable to type 'string'.
+```
+
+*What to notice:* the error sits on the line that caused it, and it names both the property and the two clashing types.
+
+An intersection makes no such claim. `A & B` means “a value that is both an `A` and a `B`,” and TypeScript computes that type without complaint. For a property that appears on both sides, the property’s type becomes the intersection of the two:
+
+```ts
+type NumericProps = BaseProps & {
+  id: number
+}
+// No error here.
+
+const p: NumericProps = { id: 1 }
+// TS2322: Type 'number' is not assignable to type 'never'.
+```
+
+*What to notice:* `string & number` has no possible values, so TypeScript reduces it to `never`, the type with no members. The declaration compiles. The error only appears later, at whatever line first tries to build a value, and it mentions `never` rather than the real cause. In a big codebase, that line might be in a different file from the type, or in a test that nobody runs until CI.
+
+Flip between the two forms below. The “compatible narrowing” scenario is the case where both forms agree; the other two are where they part ways.
+
+<ExtendsVsIntersectionDemo client:load />
+
+## Narrowing is fine either way
+
+Redeclaring a property isn’t always a mistake. Narrowing it to a subtype is a legitimate pattern:
+
+```ts
+interface SmallButtonProps extends ButtonProps {
+  size: "sm"
+}
+```
+
+If `ButtonProps` declared `size: "sm" | "md" | "lg"`, then `"sm"` is assignable to it, so `extends` accepts the override. The intersection version produces the same result, because `("sm" | "md" | "lg") & "sm"` is just `"sm"`.
+
+So the rule isn’t “never redeclare a property.” It’s that `extends` checks the redeclaration and `&` doesn’t. When the redeclaration is a deliberate narrowing, both agree. When it’s an accident, only one of them says so.
+
+## When the whole type becomes never
+
+The `string` vs `number` case leaves the rest of the type intact; only `id` turns into `never`. A conflict on a **literal discriminant** is more dramatic.
+
+A discriminant is the property a union switches on, like `status: "loading"` vs `status: "done"`. Intersecting two object types whose discriminants disagree is a contradiction about what kind of thing the value is, not just about one field. Since TypeScript 3.9, the compiler reduces the entire intersection to `never`:
+
+```ts
+type Loading = { status: "loading" }
+
+type Loaded = Loading & {
+  status: "done"
+  data: string[]
+}
+
+const l: Loaded = { status: "done", data: [] }
+// TS2322: Type 'string' is not assignable to type 'never'.
+// TS2322: Type 'never[]' is not assignable to type 'never'.
+```
+
+*What to notice:* every property now complains, including `data`, which had nothing to do with the conflict. The error messages point at symptoms everywhere instead of the cause in one place. The `extends` version of the same mistake (the “literal discriminant” scenario in the demo above) produces a single, specific error on the declaration.
+
+## Speed and error messages
+
+There’s a second, less visible reason to prefer `extends` for building on shapes. TypeScript’s performance guidance recommends interfaces over intersections: an interface is a single named, flattened object type whose relationships the checker can cache, while an intersection has to be re-examined each time it’s checked.
+
+That rarely shows up in a single file. It matters more in large projects with deeply composed types, where it can be felt in editor responsiveness and `tsc` run time. Error messages benefit too, since they print `NumericProps` instead of spelling out `BaseProps & { id: number }` in full.
+
+(No interactive demo — compile-time cost doesn’t fit in a browser widget.)
+
+## Declaration merging: an interface is open
+
+Interfaces have a behavior that type aliases don’t: two declarations with the same name merge into one.
+
+```ts
+interface Settings {
+  theme: string
+}
+
+interface Settings {
+  fontSize: number
+}
+
+const s: Settings = { theme: "dark" }
+// TS2741: Property 'fontSize' is missing in type '{ theme: string; }'
+//   but required in type 'Settings'.
+```
+
+*What to notice:* neither declaration mentions the other, yet `Settings` now requires both properties. Declaring the same name twice with `type` is simply a “duplicate identifier” error.
+
+Merging is what makes it possible to augment types that belong to a library or to the environment, such as adding a property to `Window` or a custom attribute to a framework’s JSX types. Inside application code it’s mostly a footgun: an accidental second declaration with a common name silently widens the first.
+
+(No interactive demo — the snippet above is the core idea.)
+
+## The one place an interface is stricter: index signatures
+
+Openness has a side effect worth knowing. A type alias for an object literal is closed, so TypeScript gives it an implicit **index signature** (the `[key: string]: …` part of a type) and lets it flow into `Record<string, unknown>`. An interface could gain more properties through merging, so TypeScript doesn’t assume that, and the same assignment fails.
+
+<IndexSignatureDemo client:visible />
+
+This tends to come up when passing a props object to a generic helper typed as `Record<string, unknown>`, such as a logger or a function that builds query strings. Fixes, from least to most invasive: spread it into a fresh object literal (`{ ...props }`), widen the helper to `object`, or switch that one shape to a type alias.
+
+## What only `type` can do
+
+None of the above makes interfaces universally better. Plenty of shapes can’t be written as an interface at all:
+
+```ts
+type Status = "pending" | "done" | "failed"           // unions
+type Pair = [string, number]                          // tuples
+type Nullable<T> = { [K in keyof T]: T[K] | null }    // mapped types
+type ElementOf<T> = T extends (infer U)[] ? U : never // conditional types
+type IconName = React.ComponentProps<typeof Icon>["name"] // aliasing a derived type
+```
+
+*What to notice:* the last line is common in React code. Pulling a prop’s type out of a third-party component needs an indexed access type, and only an alias can give that a name.
+
+(No interactive demo — the snippet above is the core idea.)
+
+## A rule that holds up
+
+The guideline that falls out of all this is short:
+
+- Use `interface` for object shapes, especially ones that **build on** other shapes. `extends` reports conflicts at the declaration, with a message that names the real problem.
+- Use `type` for everything an interface can’t express: unions, tuples, mapped and conditional types, and aliases for derived types.
+- If an object shape is going to be passed somewhere that expects `Record<string, unknown>`, a type alias saves a cast.
+
+That was the answer to the reviewer’s question, too. The converted props were all object shapes, several of them extended a shared base, and the handful of `type` aliases in the same change were the cases an interface couldn’t express.
+
+For a codebase that wants to settle the question once instead of on every pull request, lint rules exist for it. Both typescript-eslint and oxlint ship `consistent-type-definitions`, which enforces one form for object types and defaults to `interface`.
